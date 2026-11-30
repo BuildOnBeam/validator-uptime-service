@@ -32,6 +32,22 @@ const refreshPrefix = "refresh_required:"
 // nodes for stale readings.
 const staleProgressThreshold = 3600
 
+// retiredBootstrapValidations are the original mainnet bootstrap validations.
+// They were removed from the P-chain, but the subgraph still reports them as
+// Active, so they are excluded from the coverage check.
+var retiredBootstrapValidations = map[string]bool{
+	"3uG4UdQ9i1QVZ594JFF8F4qZZCQy2SSTLrbK6dZwZfkCB1VdB":  true,
+	"A2oQic3Tb1xG5ZArpDJSeXGLL12TANkjZP1ugnupbg1fHN6gj":  true,
+	"JX4nGG7PkyztMMaFvRqNPSGNZXrpH5v2d1Ls84PheW2Hw76zS":  true,
+	"cy41KLdBfuZ4zJZQKGESQjHBZThJjWXWejmnFUGVrywLXcwTe":  true,
+	"djwQLt1M2x9Z5zaCNc1hRKPjkxS7oDEcr1UcJ1kz2Ft8AndSA":  true,
+	"fUjZnZA6mSCuERfCAdVR3XFat9gdp7UxbG8fDwC4kdCT9WxcH":  true,
+	"o3SPi9uzc8wYYG2tTkSTJfGSjmD5GhahkTwbD66GghHgVyDks":  true,
+	"25gz43vNQWzPawgHdZ4FrixkAGd6aW2ePASGMUKwsznD8RxmAz": true,
+	"2YWWBy48XjqL33cMjTQ27g2kTvJpoqmWhJW1zpMxErAGnpNnyM": true,
+	"2kcyoN84fnyddUKXvvM1fLHemcGiTiL6E5nSUfAvGNJBoKpGxb": true,
+}
+
 type UptimeService struct {
 	cfg           *config.Config
 	store         *db.UptimeStore
@@ -172,7 +188,7 @@ func (s *UptimeService) checkExpectedValidations(
 
 	for _, id := range active {
 		validationID := id.String()
-		if bootstrapMap[validationID] {
+		if bootstrapMap[validationID] || retiredBootstrapValidations[validationID] {
 			continue
 		}
 		outcome.expected++
@@ -286,6 +302,7 @@ type runOutcome struct {
 	submitted        []string // proof recorded on-chain (regardless of DB store result)
 	notRecorded      []string // tx succeeded but the staking manager did not record the uptime
 	failedSign       []string // no sample/fallback could be signed by quorum
+	offline          []string // quorum attests no progress and most nodes report the validator disconnected
 	belowFloor       []string // every node reading was at or below the on-chain uptime
 	failedSubmit     []string // signed but the staking-manager tx reverted/failed
 	failedStore      []string // submitted on-chain but local DB store failed
@@ -330,6 +347,7 @@ func (s *UptimeService) GenerateAndSubmitUptimeProofs(ctx context.Context) error
 	}
 
 	uptimeMap := validator.AggregateUptimes(nodeResults)
+	disconnected := validator.DisconnectedValidations(nodeResults)
 	logging.Infof(
 		"fetched uptime info for %d validationIDs from %d/%d nodes",
 		len(uptimeMap),
@@ -376,6 +394,14 @@ func (s *UptimeService) GenerateAndSubmitUptimeProofs(ctx context.Context) error
 		if errors.Is(err, errNoCandidateAboveFloor) {
 			logging.Errorf("❌ no node reported uptime above on-chain value %d for %s", floors[validationID], validationID)
 			outcome.belowFloor = append(outcome.belowFloor, validationID)
+			continue
+		}
+		if errors.Is(err, uptimesign.ErrNothingSignable) && disconnected[validationID] {
+			logging.Infof(
+				"validator %s is offline: quorum attests no uptime above on-chain %d and most nodes report it disconnected",
+				validationID, floors[validationID],
+			)
+			outcome.offline = append(outcome.offline, validationID)
 			continue
 		}
 		if err != nil {
@@ -479,6 +505,7 @@ func (s *UptimeService) formatSummaryMessage(o runOutcome, dur time.Duration) st
 	fmt.Fprintf(&sb, "• Uptime API nodes responding: *%d/%d*\n", o.nodesTotal-len(o.failedNodes), o.nodesTotal)
 	fmt.Fprintf(&sb, "• Uptime API nodes with stale readings: *%d*\n", len(o.staleNodes))
 	fmt.Fprintf(&sb, "• Submitted on-chain: *%d*\n", len(o.submitted))
+	fmt.Fprintf(&sb, "• Offline (disconnected, no uptime progress): *%d*\n", len(o.offline))
 	fmt.Fprintf(&sb, "• Failed to sign (quorum): *%d*\n", len(o.failedSign))
 	fmt.Fprintf(&sb, "• No reading above on-chain uptime: *%d*\n", len(o.belowFloor))
 	fmt.Fprintf(&sb, "• Failed to submit (tx revert): *%d*\n", len(o.failedSubmit))
@@ -498,6 +525,7 @@ func (s *UptimeService) formatSummaryMessage(o runOutcome, dur time.Duration) st
 	appendIDs(&sb, "Uptime API nodes with stale readings", o.staleNodes)
 	appendIDs(&sb, "Active validations missing from node responses", o.missingFromNodes)
 	appendIDs(&sb, "Signature failures", o.failedSign)
+	appendIDs(&sb, "Offline validators (no uptime progress)", o.offline)
 	appendIDs(&sb, "No reading above on-chain uptime", o.belowFloor)
 	appendIDs(&sb, "Submission failures", o.failedSubmit)
 	appendIDs(&sb, "Submitted but not recorded", o.notRecorded)

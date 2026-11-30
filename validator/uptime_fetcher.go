@@ -20,13 +20,15 @@ type UptimeSample struct {
 	UptimeSeconds uint64
 	NodeID        string
 	IsActive      bool
+	IsConnected   bool
 }
 
 // NodeUptimes is a single node's view of current validator uptimes.
 type NodeUptimes struct {
-	Endpoint string
-	Uptimes  map[string]uint64 // validationID -> uptimeSeconds
-	Err      error
+	Endpoint  string
+	Uptimes   map[string]uint64 // validationID -> uptimeSeconds
+	Connected map[string]bool   // validationID -> whether the node is connected to the validator
+	Err       error
 }
 
 type rpcResponse struct {
@@ -37,6 +39,7 @@ type rpcResponse struct {
 			UptimeSeconds uint64 `json:"uptimeSeconds"`
 			NodeID        string `json:"nodeID"`
 			IsActive      bool   `json:"isActive"`
+			IsConnected   bool   `json:"isConnected"`
 		} `json:"validators"`
 	} `json:"result"`
 	Error *struct {
@@ -78,6 +81,7 @@ func FetchUptimesFromNode(apiBaseURL string) ([]UptimeSample, error) {
 			ValidationID:  v.ValidationID,
 			NodeID:        v.NodeID,
 			IsActive:      v.IsActive,
+			IsConnected:   v.IsConnected,
 			UptimeSeconds: v.UptimeSeconds,
 		})
 	}
@@ -102,8 +106,10 @@ func FetchNodeUptimes(endpoints []string) []NodeUptimes {
 				result.Err = err
 			} else {
 				result.Uptimes = make(map[string]uint64, len(samples))
+				result.Connected = make(map[string]bool, len(samples))
 				for _, s := range samples {
 					result.Uptimes[s.ValidationID] = s.UptimeSeconds
+					result.Connected[s.ValidationID] = s.IsConnected
 				}
 			}
 			results[i] = result
